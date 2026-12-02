@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertTriangle, Check, Lock } from 'lucide-react';
 import {
   countOnes,
+  formatDisplayValue,
   formatValue,
   Radix,
   VariableValidationResult,
@@ -50,6 +51,7 @@ export const VariablesDrawer: React.FC<VariablesDrawerProps> = ({
   if (!open) return null;
 
   const t = UI_STRINGS[lang];
+  const isSigned = Boolean(level.signed);
   const activeErrors = level.variables
     .filter((v) => v.editable && varValidations[v.key]?.error)
     .map((v) => ({
@@ -61,12 +63,14 @@ export const VariablesDrawer: React.FC<VariablesDrawerProps> = ({
           radix,
           level.bits,
           v.constraint,
-          lang
+          lang,
+          isSigned
         ) ?? varValidations[v.key].error!,
     }));
 
   const isMultiTest = Boolean(level.testCases && level.testCases.length > 0);
   const is8Bit = level.bits >= 8;
+  const is16Bit = level.bits >= 16;
 
   return (
     <section
@@ -76,16 +80,26 @@ export const VariablesDrawer: React.FC<VariablesDrawerProps> = ({
     >
       <div className="mx-auto max-w-5xl">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold tracking-wider text-[#8B98A8]">
-            {t.drawerTitle} · {level.bits}{t.bitLabelSuffix} {t.unsignedLabel} · {t.activeRadixLabel}: {radix}
-            {activeTestLabel ? ` · ${t.previewingLabel}: ${activeTestLabel}` : ''}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold tracking-wider text-[#8B98A8]">
+              {t.drawerTitle} · {level.bits}{t.bitLabelSuffix} {isSigned ? t.signedLabel : t.unsignedLabel} · {t.activeRadixLabel}: {radix}
+              {activeTestLabel ? ` · ${t.previewingLabel}: ${activeTestLabel}` : ''}
+            </span>
+            {isSigned && (
+              <span
+                data-testid="drawer-signed-badge"
+                className="border border-[#FFB000] bg-[#FFB000]/15 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wide text-[#FFB000] whitespace-nowrap"
+              >
+                {t.badgeSignedMode}
+              </span>
+            )}
+          </div>
           <span className="flex flex-wrap items-center gap-3 text-[#8B98A8]">
             {activeTargets.map((target) => (
               <span key={target.id}>
                 {target.label} ={' '}
                 <strong className="font-mono tabular-nums text-[#00FF66]">
-                  {formatValue(target.value, radix, level.bits)}
+                  {formatDisplayValue(target.value, radix, level.bits, isSigned)}
                 </strong>{' '}
                 ({radix})
               </span>
@@ -110,7 +124,7 @@ export const VariablesDrawer: React.FC<VariablesDrawerProps> = ({
 
                 if (!v.editable) {
                   const val = activeSourceValues[v.key] ?? v.initialValue;
-                  const formatted = formatValue(val, radix, level.bits);
+                  const formatted = formatDisplayValue(val, radix, level.bits, isSigned);
                   const binary = formatValue(val, 'BIN', level.bits);
 
                   return (
@@ -123,27 +137,55 @@ export const VariablesDrawer: React.FC<VariablesDrawerProps> = ({
                         </span>
                       </td>
                       <td
-                        className="px-3 py-2 text-sm font-bold text-[#00FF66]"
+                        className={`px-3 py-2 font-bold text-[#00FF66] whitespace-nowrap ${
+                          is16Bit && radix === 'BIN' ? 'text-xs' : 'text-sm'
+                        }`}
                         data-testid={`drawer-var-${keyLower}-value`}
                       >
                         {formatted}
                       </td>
                       <td className="px-3 py-2">
-                        <div className="inline-flex items-center gap-1">
-                          {binary.split('').map((bit, idx) => (
-                            <span
-                              key={idx}
-                              className={`inline-flex h-6 w-6 items-center justify-center border text-xs font-bold ${
-                                is8Bit && idx === 3 ? 'mr-1.5' : ''
-                              } ${
-                                bit === '1'
-                                  ? 'border-[#00FF66]/60 bg-[#00FF66]/10 text-[#00FF66]'
-                                  : 'border-[#2B323B] bg-[#11161C] text-[#6E7A8A]'
-                              }`}
-                            >
-                              {bit}
-                            </span>
-                          ))}
+                        <div
+                          className={`inline-flex items-end ${is16Bit ? 'gap-0.5' : 'gap-1'} ${
+                            isSigned ? 'pt-3' : ''
+                          }`}
+                        >
+                          {binary.split('').map((bit, idx) => {
+                            const isSignBit = isSigned && idx === 0;
+                            const isNegativeSign = isSignBit && bit === '1';
+                            const isNibbleEnd =
+                              is8Bit && idx % 4 === 3 && idx !== level.bits - 1;
+                            return (
+                              <span
+                                key={idx}
+                                data-sign-bit={isSignBit ? 'true' : undefined}
+                                className={`relative inline-flex ${
+                                  is16Bit ? 'h-5 w-5 text-[11px]' : 'h-6 w-6 text-xs'
+                                } items-center justify-center border font-bold ${
+                                  isNibbleEnd ? 'mr-1.5' : ''
+                                } ${
+                                  isSignBit
+                                    ? isNegativeSign
+                                      ? 'border-[#FF5555] bg-[#FF5555]/20 text-[#FF7B7B] ring-1 ring-[#FF5555]/40'
+                                      : 'border-[#FFB000] bg-[#FFB000]/12 text-[#FFB000]'
+                                    : bit === '1'
+                                      ? 'border-[#00FF66]/60 bg-[#00FF66]/10 text-[#00FF66]'
+                                      : 'border-[#2B323B] bg-[#11161C] text-[#6E7A8A]'
+                                }`}
+                              >
+                                {isSignBit && (
+                                  <span
+                                    className={`pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 font-mono text-[8px] font-bold tracking-wider whitespace-nowrap ${
+                                      isNegativeSign ? 'text-[#FF7B7B]' : 'text-[#FFB000]'
+                                    }`}
+                                  >
+                                    {t.signBitLabel}
+                                  </span>
+                                )}
+                                {bit}
+                              </span>
+                            );
+                          })}
                         </div>
                       </td>
                       <td className="px-3 py-2 text-[#8B98A8]">
@@ -186,7 +228,9 @@ export const VariablesDrawer: React.FC<VariablesDrawerProps> = ({
                         aria-describedby={
                           validation.error ? `var-${keyLower}-error` : `var-${keyLower}-rule`
                         }
-                        className={`h-7 ${is8Bit ? 'w-36' : 'w-32'} rounded-[2px] border bg-[#11161C] px-2 font-mono text-sm font-bold tracking-wider transition-colors ${
+                        className={`h-7 ${
+                          is16Bit ? 'w-44' : is8Bit ? 'w-36' : 'w-32'
+                        } rounded-[2px] border bg-[#11161C] px-2 font-mono text-sm font-bold tracking-wider transition-colors ${
                           validation.valid
                             ? 'border-[#2B323B] text-[#E6EDF3] focus:border-[#00FF66]'
                             : 'border-[#FFB000] text-[#FFB000] focus:border-[#FFB000]'
@@ -195,7 +239,9 @@ export const VariablesDrawer: React.FC<VariablesDrawerProps> = ({
                     </td>
                     <td className="px-3 py-2">
                       <div
-                        className="inline-flex items-center gap-1"
+                        className={`inline-flex items-end ${is16Bit ? 'gap-0.5' : 'gap-1'} ${
+                          isSigned ? 'pt-3' : ''
+                        }`}
                         role="group"
                         aria-label={`${v.key} bits`}
                       >
@@ -203,21 +249,41 @@ export const VariablesDrawer: React.FC<VariablesDrawerProps> = ({
                           const bitPos = level.bits - 1 - i;
                           const bitChar = binary[i] ?? '0';
                           const isOn = bitChar === '1';
+                          const isSignBit = isSigned && i === 0;
+                          const isNegativeSign = isSignBit && isOn;
+                          const isNibbleEnd =
+                            is8Bit && i % 4 === 3 && i !== level.bits - 1;
                           return (
                             <button
                               key={bitPos}
                               type="button"
+                              data-sign-bit={isSignBit ? 'true' : undefined}
                               onClick={() => onToggleVarBit(v.key, bitPos)}
                               aria-label={`${v.key}[${bitPos}] = ${bitChar}`}
                               aria-pressed={isOn}
-                              className={`inline-flex h-6 w-6 items-center justify-center border text-xs font-bold transition-colors cursor-pointer ${
-                                is8Bit && i === 3 ? 'mr-1.5' : ''
+                              className={`relative inline-flex ${
+                                is16Bit ? 'h-5 w-5 text-[11px]' : 'h-6 w-6 text-xs'
+                              } items-center justify-center border font-bold transition-colors cursor-pointer ${
+                                isNibbleEnd ? 'mr-1.5' : ''
                               } ${
-                                isOn
-                                  ? 'border-[#FFB000] bg-[#FFB000]/20 text-[#FFB000] hover:bg-[#FFB000]/30'
-                                  : 'border-[#2B323B] bg-[#11161C] text-[#8B98A8] hover:border-[#4B5868] hover:text-[#E6EDF3]'
+                                isSignBit
+                                  ? isNegativeSign
+                                    ? 'border-[#FF5555] bg-[#FF5555]/25 text-[#FF7B7B] ring-1 ring-[#FF5555]/40 hover:bg-[#FF5555]/35'
+                                    : 'border-[#FFB000] bg-[#FFB000]/12 text-[#FFB000] hover:bg-[#FFB000]/22'
+                                  : isOn
+                                    ? 'border-[#FFB000] bg-[#FFB000]/20 text-[#FFB000] hover:bg-[#FFB000]/30'
+                                    : 'border-[#2B323B] bg-[#11161C] text-[#8B98A8] hover:border-[#4B5868] hover:text-[#E6EDF3]'
                               }`}
                             >
+                              {isSignBit && (
+                                <span
+                                  className={`pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 font-mono text-[8px] font-bold tracking-wider whitespace-nowrap ${
+                                    isNegativeSign ? 'text-[#FF7B7B]' : 'text-[#FFB000]'
+                                  }`}
+                                >
+                                  {t.signBitLabel}
+                                </span>
+                              )}
                               {bitChar}
                             </button>
                           );

@@ -26,6 +26,10 @@ export interface CircuitNode {
   targetKey?: string;
   /** Optional hardware fault attached to kind === 'target' */
   outputFault?: OutputFault;
+  /** True for pre-placed gates that cannot be deleted or refunded to stock */
+  locked?: boolean;
+  /** True for black-box Mystery Gates whose underlying operator is hidden from the player */
+  mystery?: boolean;
 }
 
 export interface CircuitWire {
@@ -38,6 +42,12 @@ export interface CircuitWire {
 export interface EvaluationResult {
   nodeValues: Record<string, bigint | null>;
   wireValues: Record<string, bigint | null>;
+  /** Signal propagation depth in clock ticks per node (sources = 0, gates = 1 + max(connected input depths)) */
+  nodeDepths: Record<string, number | null>;
+  /** Max signal depth across all connected OUT ports, or null if no OUT is connected */
+  currentDelay: number | null;
+  /** True when level defines maxDepth and currentDelay > maxDepth */
+  timingViolated: boolean;
   hasCycle: boolean;
   cycleNodeIds: string[];
   /** Raw signal arriving at primary OUT before any hardware fault transform */
@@ -80,6 +90,9 @@ export interface TestSuiteEvaluation {
   allTestsPassed: boolean;
   passedCount: number;
   totalCount: number;
+  nodeDepths: Record<string, number | null>;
+  currentDelay: number | null;
+  timingViolated: boolean;
   allGatesPlaced: boolean;
   allGatesConnectedToOut: boolean;
   remainingGateCount: number;
@@ -106,17 +119,26 @@ export const NODE_DIMENSIONS_8BIT: Record<NodeKind, { width: number; height: num
   target: { width: 192, height: 96 },
 };
 
+export const NODE_DIMENSIONS_16BIT: Record<NodeKind, { width: number; height: number }> = {
+  source: { width: 196, height: 84 },
+  gate: { width: 204, height: 100 },
+  target: { width: 224, height: 96 },
+};
+
 export const FAULTY_TARGET_DIMENSIONS = { width: 180, height: 134 };
 export const FAULTY_TARGET_DIMENSIONS_8BIT = { width: 204, height: 134 };
+export const FAULTY_TARGET_DIMENSIONS_16BIT = { width: 236, height: 134 };
 
 export const PIN_PROTRUSION = 12;
 
 export function getNodeDimensions(node: CircuitNode): { width: number; height: number } {
-  const isWide = (node.bits ?? 4) > 4;
+  const bits = node.bits ?? 4;
   if (node.kind === 'target' && node.outputFault) {
-    return isWide ? FAULTY_TARGET_DIMENSIONS_8BIT : FAULTY_TARGET_DIMENSIONS;
+    if (bits >= 16) return FAULTY_TARGET_DIMENSIONS_16BIT;
+    return bits > 4 ? FAULTY_TARGET_DIMENSIONS_8BIT : FAULTY_TARGET_DIMENSIONS;
   }
-  return isWide ? NODE_DIMENSIONS_8BIT[node.kind] : NODE_DIMENSIONS[node.kind];
+  if (bits >= 16) return NODE_DIMENSIONS_16BIT[node.kind];
+  return bits > 4 ? NODE_DIMENSIONS_8BIT[node.kind] : NODE_DIMENSIONS[node.kind];
 }
 
 export function getInputCountForNode(node: CircuitNode): number {
@@ -273,6 +295,7 @@ export function evaluateCircuit(params: {
   inventory?: readonly InventoryAllowance[];
   mustUseAllGates?: boolean;
   outputFault?: OutputFault;
+  maxDepth?: number;
 }): EvaluationResult {
   const {
     nodes,
@@ -285,6 +308,7 @@ export function evaluateCircuit(params: {
     inventory = [],
     mustUseAllGates = false,
     outputFault,
+    maxDepth,
   } = params;
   const mask = bitMask(bits);
 
@@ -339,9 +363,11 @@ export function evaluateCircuit(params: {
 
   const nodeValues: Record<string, bigint | null> = {};
   const wireValues: Record<string, bigint | null> = {};
+  const nodeDepths: Record<string, number | null> = {};
 
   for (const n of nodes) {
     nodeValues[n.id] = null;
+    nodeDepths[n.id] = null;
   }
   for (const w of wires) {
     wireValues[w.id] = null;
@@ -362,16 +388,24 @@ export function evaluateCircuit(params: {
       const isValid = sourceValid[key] !== false;
       const rawVal = sourceValues[key] ?? null;
       nodeValues[node.id] = isValid && rawVal !== null ? rawVal & mask : null;
+      nodeDepths[node.id] = 0;
     } else if (node.kind === 'gate' && node.operator) {
       const def = OPERATORS[node.operator];
       const inWires = incoming.get(node.id) ?? [];
       const inputs: (bigint | null)[] = Array(def.inputCount).fill(null);
+      let maxInDepth: number | null = null;
 
       for (const w of inWires) {
         if (w.toInputIndex >= 0 && w.toInputIndex < def.inputCount) {
           inputs[w.toInputIndex] = nodeValues[w.fromNodeId] ?? null;
+          const srcDepth = nodeDepths[w.fromNodeId];
+          if (srcDepth !== null && srcDepth !== undefined) {
+            maxInDepth = maxInDepth === null ? srcDepth : Math.max(maxInDepth, srcDepth);
+          }
         }
       }
+
+      nodeDepths[node.id] = maxInDepth !== null ? 1 + maxInDepth : null;
 
       if (inputs.every((v): v is bigint => v !== null)) {
         nodeValues[node.id] = evaluateOperator(node.operator, inputs, bits);
@@ -383,6 +417,7 @@ export function evaluateCircuit(params: {
       const inWires = incoming.get(node.id) ?? [];
       const primaryWire = inWires.find((w) => w.toInputIndex === 0);
       const rawIn = primaryWire ? (nodeValues[primaryWire.fromNodeId] ?? null) : null;
+      nodeDepths[node.id] = primaryWire ? (nodeDepths[primaryWire.fromNodeId] ?? null) : null;
       targetRawValues[tKey] = rawIn;
 
       const activeFault = node.outputFault ?? outputFault;
@@ -398,8 +433,8 @@ export function evaluateCircuit(params: {
     }
   }
 
-  // Check mandatory gate placement & connectivity to any target OUT
-  const placedGates = nodes.filter((n) => n.kind === 'gate');
+  // Check mandatory gate placement & connectivity to any target OUT (exclude pre-placed locked/mystery gates from stock counts)
+  const placedGates = nodes.filter((n) => n.kind === 'gate' && !n.locked);
   const placedCounts = new Map<OperatorType, number>();
   for (const g of placedGates) {
     if (g.operator) {
@@ -467,14 +502,25 @@ export function evaluateCircuit(params: {
     targetNodes.length > 0 &&
     targetNodes.every((t) => targetMatches[t.targetKey ?? 'OUT'] === true);
 
+  const connectedTargetDepths = targetNodes
+    .map((t) => nodeDepths[t.id])
+    .filter((d): d is number => d !== null && d !== undefined);
+  const currentDelay =
+    connectedTargetDepths.length > 0 ? Math.max(...connectedTargetDepths) : null;
+  const timingViolated =
+    maxDepth !== undefined && currentDelay !== null && currentDelay > maxDepth;
+
   const missingMandatoryGates =
     mustUseAllGates && (!allGatesPlaced || !allGatesConnectedToOut);
 
-  const isSolved = targetMatched && !missingMandatoryGates;
+  const isSolved = targetMatched && !missingMandatoryGates && !timingViolated;
 
   return {
     nodeValues,
     wireValues,
+    nodeDepths,
+    currentDelay,
+    timingViolated,
     hasCycle,
     cycleNodeIds,
     targetRawValue,
@@ -544,6 +590,7 @@ export function evaluateTestSuite(params: {
       inventory: level.inventory,
       mustUseAllGates: level.mustUseAllGates,
       outputFault: level.outputFault,
+      maxDepth: level.maxDepth,
     });
 
     return {
@@ -561,6 +608,9 @@ export function evaluateTestSuite(params: {
   const allTestsPassed = totalCount > 0 && passedCount === totalCount;
 
   const first = testResults[0]?.result;
+  const nodeDepths = first ? first.nodeDepths : {};
+  const currentDelay = first ? first.currentDelay : null;
+  const timingViolated = first ? first.timingViolated : false;
   const allGatesPlaced = first ? first.allGatesPlaced : true;
   const allGatesConnectedToOut = first ? first.allGatesConnectedToOut : true;
   const remainingGateCount = first ? first.remainingGateCount : 0;
@@ -568,13 +618,16 @@ export function evaluateTestSuite(params: {
   const missingMandatoryGates =
     Boolean(level.mustUseAllGates) && (!allGatesPlaced || !allGatesConnectedToOut);
 
-  const isSolved = allTestsPassed && !missingMandatoryGates;
+  const isSolved = allTestsPassed && !missingMandatoryGates && !timingViolated;
 
   return {
     testResults,
     allTestsPassed,
     passedCount,
     totalCount,
+    nodeDepths,
+    currentDelay,
+    timingViolated,
     allGatesPlaced,
     allGatesConnectedToOut,
     remainingGateCount,

@@ -12,12 +12,14 @@ interface TopBarProps {
   lang: Language;
   drawerOpen: boolean;
   anyVarHasError: boolean;
+  opsRefOpen: boolean;
   scanlines: boolean;
   muted: boolean;
   onSelectLevel: (index: number) => void;
   onChangeRadix: (radix: Radix) => void;
   onChangeLang: (lang: Language) => void;
   onToggleDrawer: () => void;
+  onToggleOpsRef: () => void;
   onResetLevel: () => void;
   onToggleScanlines: () => void;
   onToggleMute: () => void;
@@ -37,12 +39,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   lang,
   drawerOpen,
   anyVarHasError,
+  opsRefOpen,
   scanlines,
   muted,
   onSelectLevel,
   onChangeRadix,
   onChangeLang,
   onToggleDrawer,
+  onToggleOpsRef,
   onResetLevel,
   onToggleScanlines,
   onToggleMute,
@@ -115,7 +119,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <div className="h-5 w-[2px] bg-[#2B323B] shrink-0" aria-hidden="true" />
 
-        <div ref={levelSelectorRef} className="relative w-[224px] xl:w-[316px] shrink-0">
+        <div ref={levelSelectorRef} className="relative w-[204px] xl:w-[288px] shrink-0">
           <button
             id="level-selector"
             type="button"
@@ -211,9 +215,24 @@ export const TopBar: React.FC<TopBarProps> = ({
                                 <span className="truncate">{lvlText.title}</span>
                               </span>
                               <span className="flex shrink-0 items-center gap-1.5">
-                                {lvl.bits >= 8 && !isSolved && (
+                                {lvl.preplacedGates && lvl.preplacedGates.length > 0 && !isSolved && (
+                                  <span className="text-[10px] font-bold text-[#C084FC]">
+                                    {t.tagMystery}
+                                  </span>
+                                )}
+                                {lvl.maxDepth !== undefined && !isSolved && (
+                                  <span className="text-[10px] font-bold text-[#FF7B7B]">
+                                    {lvl.maxDepth}{t.tickShort}
+                                  </span>
+                                )}
+                                {lvl.signed && !isSolved && (
+                                  <span className="text-[10px] font-bold text-[#FFB000]">
+                                    {t.tagSigned}
+                                  </span>
+                                )}
+                                {lvl.bits !== 4 && !isSolved && (
                                   <span className="text-[10px] font-bold text-[#38BDF8]">
-                                    {t.tag8Bit}
+                                    {lvl.bits}{lang === 'ru' ? 'Б' : 'B'}
                                   </span>
                                 )}
                                 {lvl.outputs && lvl.outputs.length > 1 && !isSolved && (
@@ -221,7 +240,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                                     {t.tagDualOut}
                                   </span>
                                 )}
-                                {lvl.outputFault && !isSolved && (
+                                {(lvl.outputFault ||
+                                  lvl.outputs?.some((o) => Boolean(o.outputFault))) &&
+                                  !isSolved && (
                                   <span className="text-[10px] font-bold text-[#FF5555]">
                                     {t.tagFault}
                                   </span>
@@ -333,7 +354,27 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="flex h-9 items-center gap-1.5 rounded-[2px] border border-[#2B323B] bg-[#0B0E11] px-2 xl:px-2.5 text-xs font-semibold text-[#C9D1D9] hover:border-[#4B5868] hover:text-[#E6EDF3] transition-colors whitespace-nowrap cursor-pointer"
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          <span className="hidden lg:inline">{t.resetLabel}</span>
+          <span className="hidden xl:inline">{t.resetLabel}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="ops-reference-toggle"
+          aria-pressed={opsRefOpen}
+          onClick={onToggleOpsRef}
+          title={t.opsTitle}
+          aria-label={t.opsAria}
+          className={`flex h-9 items-center gap-1 rounded-[2px] border px-2 xl:px-2.5 font-mono text-xs font-bold tracking-wider transition-colors whitespace-nowrap cursor-pointer ${
+            opsRefOpen
+              ? 'border-[#00FF66] bg-[#00FF66]/15 text-[#00FF66]'
+              : 'border-[#2B323B] bg-[#0B0E11] text-[#C9D1D9] hover:border-[#00FF66]/70 hover:text-[#00FF66]'
+          }`}
+        >
+          <span className="text-[#FFB000]" aria-hidden="true">
+            ?
+          </span>
+          <span className="hidden xl:inline">{t.opsBtnFull}</span>
+          <span className="xl:hidden">{t.opsBtnCompact}</span>
         </button>
 
         <button
